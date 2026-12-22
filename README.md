@@ -1,43 +1,38 @@
 # pi-recent-sessions
 
-Show the most recent pi sessions on startup — pick one, press Enter, and pi resumes it.
+Shows the most recent pi sessions on startup. Pick one, press Enter, resume it.
 
-## What you see
-
-On a plain `pi` startup (fresh, empty session), a panel appears above the editor:
+Shown on a plain `pi` startup only; suppressed for `--continue`, `--resume`, `--session`, `--no-session`.
 
 ```
 ─ Recent sessions ────────────────────────────────────────────────────
-  1  Refactor auth module
-      01a1ca5b · 2026-11-11 · caster-companion
-> 2  fix: docker compose build fails on nginx stage
-      01a15531 · 2026-10-19 · ai
-  ...
+  1  Refactor auth module                       01a1ca5b · today · caster-companion
+> 2  fix: docker compose build fails on nginx…  01a15531 · 3d ago · ai
 
- 1–5 select • Enter confirm • Esc skip
+ 1-9 select • Enter confirm • Esc cancel
 ──────────────────────────────────────────────────────────────────────
 ```
 
-- Rows show the session **name (or first message), short id, start date, and project dir** — the 5 most recently *touched* sessions across *all* projects (`SessionManager.listAll()`). Sessions currently open in another running pi process may appear near the top because their file is being touched live; use the id/cwd columns to tell them apart.
-- **`1`–`5`** select a row (arrows work too), **Enter** confirms, **Esc** or **q** skips and keeps your fresh session.
-- Confirming stages the chosen session **by id** — e.g. `/recent 01a29da3` — into the editor; your Enter runs it. (pi only exposes session switching inside command contexts — the staged command is the supported bridge. The id makes the launch exact, independent of row numbering.)
+Rows: name (or first message), short id, start age, project dir. Sorted by last activity, across all projects. The session you are in is never listed.
 
-The panel is **suppressed** when you already chose a session: `pi --continue`, `pi --resume`, `pi --session …`, `--no-session`.
+Keys: `1-9` or arrows to select, Enter to confirm (stages `/recent <id>` in the editor; Enter there launches), Esc or `q` to cancel.
 
-## Command
+Commands:
 
-`/recent [number | 8-char session id]` — resume a recent session. Without an argument it opens the same panel; with a number it picks that row; with an id prefix it switches that exact session.
+- `/recent [number | 8-char id]` resume a recent session; no argument opens the panel (selection launches directly there)
+- `Ctrl+Shift+J` open the picker mid-session
 
-## Install
+Config (env vars):
 
-Clone into your extensions folder:
+| Variable | Default | Meaning |
+|---|---|---|
+| `PI_RECENT_SESSIONS_COUNT` | `5` | rows shown, 1-20 |
+| `PI_RECENT_SESSIONS_KEY` | `ctrl+shift+j` | picker shortcut |
+
+Install:
 
 ```bash
 git clone git@github.com:LeoFurla/pi-recent-sessions.git ~/.pi/agent/extensions/recent-sessions
 ```
 
-TypeScript is loaded directly by pi (jiti) — no build step, no dependencies beyond pi itself. Remove the folder to uninstall.
-
-## Configuration
-
-- `COUNT` at the top of `index.ts` — how many sessions the panel shows (default 5).
+TypeScript is loaded directly by pi (jiti). No build, no dependencies. Delete the folder to uninstall.

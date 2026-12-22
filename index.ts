@@ -6,14 +6,18 @@
  * start date and cwd. Digits 1-5 select a row, Enter confirms, Esc skips.
  *
  * Confirmation is bridged: pi exposes ctx.switchSession() only on command
- * contexts, so confirming stages `/recent N` into the editor; the user's
- * Enter runs the `/recent` command, which performs the actual session switch.
- * `/recent` without a number opens the same panel (or a select dialog in RPC
- * mode) directly inside the command context.
+ * contexts, so confirming stages `/recent <session id>` into the editor; the
+ * user's Enter runs the `/recent` command, which performs the actual session
+ * switch. `/recent` with a number or id prefix switches directly; bare
+ * `/recent` opens the panel inside the command context.
+ * Ctrl+Shift+J (override via PI_RECENT_SESSIONS_KEY) opens the panel and
+ * stages the pick mid-session.
  *
- * Suppressed when a session was already chosen: --continue (loaded entries),
- * --resume (reason "resume"), --session (loaded entries), --no-session
- * (ephemeral), non-TUI modes.
+ * Suppressed when a session was already chosen: --continue, --resume,
+ * --session, --no-session (ephemeral), non-TUI modes.
+ *
+ * Config: PI_RECENT_SESSIONS_COUNT (1-20, default 5),
+ *         PI_RECENT_SESSIONS_KEY (shortcut, default ctrl+shift+j).
  */
 
 import {
@@ -25,10 +29,16 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey } from "@earendil-works/pi-tui";
 
-/** How many recent sessions to show. */
-const COUNT = 5;
+/** How many recent sessions to show. Env override: PI_RECENT_SESSIONS_COUNT (1-20). */
+const COUNT = (() => {
+	const raw = Number.parseInt(process.env.PI_RECENT_SESSIONS_COUNT ?? "", 10);
+	return Number.isFinite(raw) ? Math.min(20, Math.max(1, raw)) : 5;
+})();
 
-/** Recently listed sessions, for stable `/recent N` numbering within a process. */
+/** Shortcut that opens the picker mid-session. Env override: PI_RECENT_SESSIONS_KEY. */
+const SHORTCUT = process.env.PI_RECENT_SESSIONS_KEY?.trim() || "ctrl+shift+j";
+
+/** Recently listed sessions, reused by the staged `/recent` command. */
 let cachedRecent: SessionInfo[] = [];
 
 async function listRecent(excludeSessionId?: string): Promise<SessionInfo[]> {
@@ -42,6 +52,15 @@ async function listRecent(excludeSessionId?: string): Promise<SessionInfo[]> {
 
 function formatDate(d: Date): string {
 	return d.toISOString().slice(0, 10);
+}
+
+/** "today" / "yesterday" / "3d ago" for the recent past, plain date beyond a week. */
+function formatAge(d: Date): string {
+	const days = Math.floor((Date.now() - d.getTime()) / 86_400_000);
+	if (days <= 0) return "today";
+	if (days === 1) return "yesterday";
+	if (days <= 7) return `${days}d ago`;
+	return formatDate(d);
 }
 
 function preview(s: SessionInfo): string {
@@ -132,7 +151,7 @@ async function showRecentPanel(
 				const isSelected = i === selected;
 				const prefix = isSelected ? "> " : "  ";
 				// One row: `N  preview …` padded, then a dim ` id · date · cwd` tail.
-				const meta = clip(`${s.id.slice(0, 8)} · ${formatDate(s.created)} · ${cwdLabel(s.cwd)}`, Math.max(12, Math.floor(w * 0.38)));
+				const meta = clip(`${s.id.slice(0, 8)} · ${formatAge(s.created)} · ${cwdLabel(s.cwd)}`, Math.max(12, Math.floor(w * 0.38)));
 				const budget = w - prefix.length - 3 - meta.length - 1;
 				const mainRaw = `${i + 1}  ${clip(preview(s), budget)}`;
 				const main = mainRaw.padEnd(Math.max(mainRaw.length, w - prefix.length - 1 - meta.length));
@@ -147,7 +166,7 @@ async function showRecentPanel(
 			lines.push(
 				theme.fg(
 					"dim",
-					` ${selected >= 0 ? `selected ${selected + 1} — Enter launches, 1-${sessions.length} reselect` : `1-${sessions.length} select • Enter confirm • Esc skip`}`,
+					` ${selected >= 0 ? `selected ${selected + 1}: Enter launches, 1-${sessions.length} reselect, Esc cancel` : `1-${sessions.length} select, Enter confirm, Esc cancel`}`,
 				),
 			);
 			lines.push(theme.fg("accent", "─".repeat(w)));
@@ -188,7 +207,7 @@ export default function (pi: ExtensionAPI) {
 				} catch (error) {
 					const msg = error instanceof Error ? error.message : String(error);
 					try {
-						ctx.ui.notify(`recent-sessions: panel failed — ${msg}`, "warning");
+						ctx.ui.notify(`recent-sessions: panel failed: ${msg}`, "warning");
 					} catch {
 						/* session already gone */
 					}
@@ -199,6 +218,9 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", () => {
 		if (startupTimer) clearTimeout(startupTimer);
+		// Drop the cached listing: the next listing should reflect reality
+		// (also clears any id staged by a panel that never launched).
+		cachedRecent = [];
 	});
 
 	pi.on("session_start", async (event, ctx) => {
@@ -219,6 +241,32 @@ export default function (pi: ExtensionAPI) {
 		cachedRecent = recent;
 
 		scheduleStartupPanel(ctx, recent);
+	});
+
+	const openPickAndStage = async (ctx: ExtensionContext): Promise<void> => {
+		if (ctx.mode !== "tui") return;
+		const recent = await listRecent(ctx.sessionManager.getSessionId());
+		if (recent.length === 0) {
+			ctx.ui.notify("No recent sessions found", "info");
+			return;
+		}
+		cachedRecent = recent;
+		try {
+			const result = await showRecentPanel(ctx.ui, recent);
+			const sessionId = result?.sessionId;
+			if (sessionId === undefined) return;
+			ctx.ui.setEditorText(`/recent ${sessionId.slice(0, 8)}`);
+		} catch (error) {
+			const msg = error instanceof Error ? error.message : String(error);
+			ctx.ui.notify(`recent-sessions: panel failed: ${msg}`, "warning");
+		}
+	};
+
+	pi.registerShortcut(SHORTCUT, {
+		description: "Pick a recent session (stages /recent <id> in the editor)",
+		handler: async (ctx) => {
+			await openPickAndStage(ctx);
+		},
 	});
 
 	pi.registerCommand("recent", {
@@ -247,15 +295,15 @@ export default function (pi: ExtensionAPI) {
 					return;
 				}
 			} else if (arg.length >= 4) {
-				// Resolve by session id (full or prefix) — the panel stages this form.
+				// Resolve by session id (full or prefix); the panel stages this form.
 				const matches = recent.filter((s) => s.id.startsWith(arg));
 				if (matches.length === 1) {
 					session = matches[0];
 				} else if (matches.length > 1) {
-					ctx.ui.notify(`Ambiguous session id '${arg}' — be more specific`, "warning");
+					ctx.ui.notify(`Ambiguous session id '${arg}': be more specific`, "warning");
 					return;
 				} else {
-					ctx.ui.notify(`No recent session matching '${arg}' — run /recent to pick`, "warning");
+					ctx.ui.notify(`No recent session matching '${arg}': run /recent to pick`, "warning");
 					return;
 				}
 			} else if (ctx.mode === "tui") {
